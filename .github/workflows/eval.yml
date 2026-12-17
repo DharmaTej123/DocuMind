@@ -1,0 +1,79 @@
+# Evaluation CI. NOT YET RUN on GitHub: written against the commands verified locally
+# (pytest, golden validation, retrieval_eval, compare --gate). First run will likely need small fixes.
+#
+# Two tiers, because they cost different things:
+#   tooling    every PR touching the backend. No secrets, no API calls, ~minutes.
+#              Proves the golden set is valid against the corpus and the metric/gate code is correct.
+#   retrieval  nightly, on demand, or when a PR is labelled `run-eval`. Spends real API calls
+#              (VoyageAI embeddings, Cohere rerank). Fails the build on a significant regression
+#              against the committed baseline.
+# Generation quality (LLM-judged RAGAS) is deliberately NOT gated: it is noisy and its judge has
+# not been validated against human labels. Run it manually; see documind/docs/EVAL.md.
+name: eval
+
+on:
+  pull_request:
+    paths:
+      - "documind/backend/**"
+      - "documind/data/**"
+      - ".github/workflows/eval.yml"
+    types: [opened, synchronize, reopened, labeled]
+  schedule:
+    - cron: "0 3 * * *"
+  workflow_dispatch:
+
+defaults:
+  run:
+    working-directory: documind/backend
+
+jobs:
+  tooling:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --extra dev --locked
+      - name: Golden set is valid against the corpus
+        run: uv run python -m app.eval.golden
+      - name: Evaluation tooling tests
+        run: uv run python -m pytest tests -q
+
+  retrieval:
+    needs: tooling
+    # Secrets are unavailable to fork PRs, so only run for trusted triggers.
+    if: >-
+      github.event_name == 'schedule' ||
+      github.event_name == 'workflow_dispatch' ||
+      (github.event_name == 'pull_request' &&
+       github.event.pull_request.head.repo.full_name == github.repository &&
+       contains(github.event.pull_request.labels.*.name, 'run-eval'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      LLM_PROVIDER: anthropic
+      VOYAGEAI_API_KEY: ${{ secrets.VOYAGEAI_API_KEY }}
+      COHERE_API_KEY: ${{ secrets.COHERE_API_KEY }}
+      ANTHROPIC_API_KEY: ${{ secrets.ANTHROPIC_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --locked
+      - name: Reuse paid-call cache (keyed on the inputs that determine it)
+        uses: actions/cache@v4
+        with:
+          path: documind/backend/eval_cache
+          key: eval-cache-${{ hashFiles('documind/backend/app/eval/golden_set.jsonl', 'documind/data/sample_docs/fastapi/*.md', 'documind/backend/app/ingestion/chunker.py') }}
+      - name: Retrieval evaluation (dev split)
+        run: >-
+          uv run python -m app.eval.retrieval_eval --split dev --name ci
+          --rerank-interval 6.5 --out eval_runs/ci.json
+      - name: Gate against the committed baseline
+        run: >-
+          uv run python -m app.eval.compare --gate
+          --baseline app/eval/baselines/retrieval_dev.json --candidate eval_runs/ci.json
+      - name: Keep the result for inspection
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: retrieval-eval
+          path: documind/backend/eval_runs/ci.json

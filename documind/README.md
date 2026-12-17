@@ -7,8 +7,10 @@ vector + keyword search, reranks, and writes a grounded, cited answer, or says i
 couldn't find one. Evaluation uses RAGAS, with optional LangSmith tracing.
 
 > Status: backend, frontend and evaluation harness are built (see `docs/` for the
-> build log). Not yet done: LangSmith analysis, deployment, and the frontend
-> changes listed in `docs/FRONTEND.md` ("Backend changes the frontend must adopt").
+> build log). **No evaluation results exist yet:** the harness is tested but has not been
+> run against real models, so the quality claims below are untested. See `docs/EVAL.md`.
+> Not yet done: LangSmith analysis, deployment, and the frontend changes listed in
+> `docs/FRONTEND.md` ("Backend changes the frontend must adopt").
 
 ## What it does
 - **Agent graph:** `interpret_query → retrieve → rerank → [retry?] → synthesize`.
@@ -123,7 +125,7 @@ backend/app/
 ├── ingestion/    # parser (pdfplumber, OCR), chunker, embedder, metadata, ocr
 ├── vectorstore/  # pgvector and Chroma backends, hybrid BM25 + fusion, date helpers
 ├── db/           # SQLAlchemy models, session, init_db (idempotent migrations)
-├── eval/         # RAGAS evaluation (collect.py + score.py, see docs/EVAL.md)
+├── eval/         # golden set, retrieval + generation metrics, ablation, CI gate (docs/EVAL.md)
 └── core/         # config (LLMProvider enum), LLM client, security, logging
 frontend/         # React + TypeScript + Tailwind
 data/             # sample FastAPI docs used for ingestion testing
@@ -134,6 +136,16 @@ docs/             # requirements, build notes, eval, interview guide
 `docs/REQUIREMENTS.md` (scope and decision log) · `docs/EVAL.md` · `docs/FRONTEND.md` ·
 `docs/INTERVIEW_GUIDE.md` (architecture walkthrough) · `docs/DATA.md`,
 `docs/STEP4_NOTES.md`, `docs/GEMINI_MIGRATION.md` (historical build notes).
+
+## Evaluating changes
+```bash
+cd backend
+python -m app.eval.golden                          # validate the 48-question golden set (no API keys)
+python -m pytest tests -q                          # tests for the evaluation tooling (no API keys)
+python -m app.eval.ablate --split dev              # what each retrieval improvement is worth (needs API keys)
+```
+Every number carries a 95% interval and before/after claims are paired comparisons. Details,
+including what is and is not yet measured, are in `docs/EVAL.md`.
 
 ## Known limits
 - Ingestion is synchronous inside the upload request.

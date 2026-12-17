@@ -11,3 +11,6 @@ build/
 .pytest_cache/
 .DS_Store
 *.log
+
+backend/eval_cache/
+backend/eval_runs/

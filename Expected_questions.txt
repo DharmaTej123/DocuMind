@@ -1,0 +1,33 @@
+1. Ownership and depth
+Walk me through a single /query/ask request, including every LLM, embedding and rerank call. How many network calls is that, and what is the worst-case latency?
+Which part did you write yourself and which did an AI assistant generate? Show me one piece you debugged.
+Why LangGraph? The flow is interpret → retrieve → rerank → synthesize with one conditional edge. What does it give you over a plain function with a for loop? (An honest answer is "not much, it's a demo of the pattern". A defensive answer is a red flag.)
+2. Retrieval (where I'd spend the most time)
+Your retry loop re-runs retrieve with a larger top_k but with the same interpreted_query. Why would a wider net fix a low-confidence result? Why not rewrite the query (HyDE, multi-query) or relax filters? Also, is top_score < 0.1 a meaningful signal? You say Cohere scores aren't probabilities, so how did you pick 0.1?
+In RRF, why k=60? What happens to a chunk that is rank 1 in BM25 and absent from vector results? When would you weight the two sources unequally?
+Your BM25 index is built in memory per user with a 60-second TTL. What happens with 4 uvicorn workers? With 500k chunks? When one worker uploads a document, do the other workers' caches go stale? Why not Postgres tsvector or pg_search?
+You prepend [filename | kind | subject | topics] to chunk text before embedding. What are the downsides? Do those tokens inflate BM25 matches on the filename? Does this leak into the generator and cause citation or answer artifacts? Did you ablate it?
+You keep only 3 chunks (RERANK_KEEP = 3). How do you answer questions that need 5 chunks across documents? How did you choose 3?
+Chunking is 1800 characters with 200 overlap. Why characters and not tokens? Did you compare chunk sizes against recall?
+Overlap is applied with start = end - 200, and the split is not sentence-aware. What problems does that cause?
+3. Generation and grounding
+citations is built from all 3 reranked chunks, whether or not the answer used them. Is that a real citation? How would you make it per-claim (structured output with chunk IDs, or span attribution)?
+The NOT_FOUND check is answer.upper().startswith(NOT_FOUND). How brittle is that? What if the model says "Not found, but…"?
+What does your prompt-injection defence actually do? Delimiter tags are not a security boundary. How would you test it?
+How do you stop the model from using parametric knowledge and ignoring the context?
+4. Evaluation (the weakest area)
+eval_dataset.py has 4 questions, and they ask about the project's own RAGAS study plan. What can you conclude from n=4? What are the confidence intervals?
+Which RAGAS numbers did you get, and what did each change do to them? What was the number before and after hybrid search, the reranker, and metadata prefixing? If you can't answer, the claims are unproven.
+RAGAS uses an LLM as judge. What are its biases, and did you spot-check judge outputs against human labels?
+How would you build a golden set of 200 questions and detect regressions in CI?
+Separate retrieval metrics (recall@k, MRR, nDCG) from generation metrics. Which did you track?
+5. Systems and production
+Ingestion is synchronous inside the upload request, and OCR takes about 5–10 seconds per page. What happens with a 30-page scan? Walk me through your design for Celery, RQ or a queue, with status polling and idempotency.
+Your endpoints are sync def and call blocking SDKs. What is the threadpool limit, and what happens at 50 concurrent users?
+cohere.Client(...) is created on every rerank call. There are no visible timeouts, retries, or fallbacks. What if Cohere returns a 429 or 500? Does the user get a stack trace?
+Embedding dimension: the config comment says 1536, but the default is 512 and pgvector uses a fixed dimension. What happens when you switch providers? (The README says "re-upload everything".) How would you do a zero-downtime embedding model migration?
+How do you handle cost? Estimate cost per query and per upload. What is cached?
+Multi-tenancy: how do you prove user A can't see user B's chunks in vector, BM25 and Chroma paths? Is there a test?
+6. Judgment and honesty
+"What would you do differently?" and "What did you try that didn't work?" Look for specific failures, not generalities.
+Why support four LLM providers? Did that help any user, or did it add maintenance cost?

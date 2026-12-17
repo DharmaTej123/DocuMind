@@ -339,9 +339,10 @@ needing `langchain-core >=1.4`:
   builds a RAGAS `EvaluationDataset`, scores it. Judge LLM is Groq
   `llama-3.3-70b-versatile`, passed explicitly so RAGAS doesn't default to an
   OpenAI judge. `answer_relevancy` also needs an embeddings model, supplied via
-  VoyageAI. (Honest caveat: the scorer has not been run end to end, the eval set is
-  only 4 questions, and the VoyageAI wrapper likely needs a LangChain adapter. See
-  `docs/EVAL.md`.)
+  VoyageAI through a LangChain adapter. (Honest caveat: no RAGAS run has happened yet,
+  so there are no RAGAS numbers, and the judge has not been checked against human
+  labels. The harness around it, the golden set, the retrieval metrics and the
+  statistics, is described in `docs/EVAL.md` and was tested without API keys.)
 
 Splitting generation from scoring sidesteps the conflict and is cleaner anyway —
 "produce answers" and "grade answers" needn't share a dependency tree.
@@ -518,15 +519,42 @@ history — filters on `owner_id == current_user`. The retriever specifically jo
 chunks to documents and filters `Document.owner_id == user_id`, so vector search
 can only ever return the requesting user's chunks.
 
-**Q: How did you evaluate it, and why two virtualenvs?**
-RAGAS with faithfulness, answer relevancy, context precision, and context recall
-against a hand-written ground-truth set. Two venvs because RAGAS transitively
-needs an older `langchain-core` that conflicts with LangGraph's. So Phase 1
-generates answers through the real agent graph and dumps plain JSON in the app
-venv; Phase 2 scores that JSON in a RAGAS-only venv with zero app imports. It
-dodges the conflict and is a clean separation — generation and grading don't need
-to share dependencies. The judge is Groq's llama-3.3-70b, passed explicitly so
-RAGAS doesn't silently fall back to an OpenAI judge.
+**Q: How did you evaluate it, and what do the numbers say?**
+Answer honestly, because this is where interviews probe. I built the harness before I had
+results, and I should say so: a 48-question golden set on the FastAPI corpus (42 answerable,
+6 unanswerable), each with a human reference and verbatim evidence snippets that a validator
+checks against the real documents and chunker; separate **retrieval** metrics (recall@k, MRR,
+nDCG at the candidate and final-context stages, no judge needed) and **generation** metrics
+(deterministic refusal, key-fact and citation checks, plus LLM-judged RAGAS); 95% bootstrap
+intervals everywhere; paired comparisons for before/after claims; and a CI gate that fails
+only on a significant, material regression. What I have **not** done is run it against real
+models, so I have no measured before/after for hybrid search, the reranker or the metadata
+prefix, and those improvements are motivated by failing examples, not proven. The set is also
+small: 42 questions only reliably detect gains of about 19 points, and I'd need roughly 600 to
+see a 5-point gain. The next step is the one-command ablation (`python -m app.eval.ablate`).
+
+**Q: Why two virtualenvs?**
+RAGAS transitively needs an older `langchain-core` that conflicts with LangGraph's. Phase 1
+(`collect.py`) runs the real agent graph in the app venv and dumps plain JSON; Phase 2
+(`score.py`) scores that JSON in a RAGAS-only venv with zero app imports. It dodges the
+conflict and cleanly separates generating answers from grading them.
+
+**Q: RAGAS uses an LLM judge. Why trust it?**
+I don't, yet. LLM judges have known biases: they favour longer, fluent answers, they are
+lenient on plausible-sounding unsupported claims, they split answers into claims unreliably,
+and they are not fully deterministic. So RAGAS is not used for gating. `judge_check.py`
+exports a blind sample for a person to label, then reports judge-vs-human agreement (Cohen's
+kappa, false-accept rate) and a length-bias check; below kappa 0.4 the judge shouldn't drive
+decisions. That validation has not been run on real labels.
+
+**Q: How would you build a 200-question golden set and catch regressions in CI?**
+Stratify by document and category (about 15% unanswerable, follow-ups, multi-evidence,
+paraphrases that avoid the document's wording, exact-token cases). Draft with an LLM but keep
+drafts out of scoring until a human approves them, validate every snippet mechanically, check
+agreement on a double-labelled subset, hold out a test split that is never tuned on. In CI run
+a cheap tier on every PR (validation and tooling tests) and a cached, paid retrieval tier
+nightly that fails on a paired, significant, material drop against a committed baseline, while
+printing the smallest drop the set can detect.
 
 **Q: How would you scale this?**
 Add an ANN index (HNSW) on the pgvector column; move ingestion off the request
@@ -553,9 +581,11 @@ between code and `.env.example`, the `score.py` `type`/`category` KeyError, the
 synthesizer trace naming the wrong model, and vector-only retrieval (now hybrid).
 
 Still open:
-- **Eval is thin**: 4 questions, never run end to end; the VoyageAI judge-embeddings
-  wrapper in `score.py` likely needs a LangChain adapter, and its docstring still says
-  Gemini. See `docs/EVAL.md`.
+- **No measured results yet.** The harness exists and is tested (48-question golden set,
+  retrieval and generation metrics, intervals, paired ablation, CI gate), but it has never
+  been run with real models: no baseline, no before/after numbers for hybrid search, the
+  reranker or the metadata prefix, no judge-vs-human agreement. 42 answerable questions can
+  only detect gains of about 19 points. See `docs/EVAL.md`.
 - **Scaling**: no ANN index on pgvector; ingestion (including OCR at 5 to 10 seconds
   per scanned page) is synchronous in the request; the BM25 index is built in memory
   per user and cached for 60 seconds.
@@ -888,8 +918,10 @@ what I verified* is a stronger interview story than the feature itself.
   document-level metadata (subject, kind, topics, from one LLM call per upload); lower
   the threshold to 0.1 and make it configurable; add a temporary `RERANK_DEBUG` that
   prints the whole ranking.
-- *Evidence:* a later resume question showed scores of 0.56 / 0.34 / 0.02 instead of
-  all zeros (a different question, so directional, not a controlled comparison).
+- *Evidence (weak):* a later resume question showed scores of 0.56 / 0.34 / 0.02 instead
+  of all zeros. That is a different question, one example, no controlled comparison, so it
+  is an anecdote, not a measured improvement. Treat every fix in this section as unproven
+  until the ablation in `docs/EVAL.md` is run.
 
 **2. A wrong "not found" on a table that was in the document.**
 - *Symptom:* "Venue of project review 2 for AI students?" returned the not-found

@@ -10,6 +10,20 @@ and scores keyword strings lower.
 from app.core.config import get_settings
 
 RERANK_KEEP = 3
+RERANK_MODEL = "rerank-english-v3.0"
+
+
+def _cohere_rerank(query: str, documents: list[str], top_n: int) -> list[tuple[int, float]]:
+    """
+    The only place that talks to Cohere: [(index into documents, relevance score)], best first.
+    Kept separate so the evaluation harness can cache it (reruns would otherwise cost API
+    calls and hit Cohere's rate limits).
+    """
+    import cohere
+
+    client = cohere.Client(get_settings().cohere_api_key)
+    response = client.rerank(model=RERANK_MODEL, query=query, documents=documents, top_n=top_n)
+    return [(r.index, r.relevance_score) for r in response.results]
 
 
 def rerank_node(state: dict) -> dict:
@@ -26,29 +40,21 @@ def rerank_node(state: dict) -> dict:
         }
         return {"reranked_chunks": [], "trace": state.get("trace", []) + [trace_entry]}
 
-    import cohere
-
     settings = get_settings()
-    client = cohere.Client(settings.cohere_api_key)
 
     # With rerank_debug on, ask Cohere to score EVERY candidate (same single
     # API call) so the full ranking can be inspected; we still keep RERANK_KEEP.
     top_n = len(candidates) if settings.rerank_debug else min(RERANK_KEEP, len(candidates))
-    response = client.rerank(
-        model="rerank-english-v3.0",
-        query=query,
-        documents=[c["content"] for c in candidates],
-        top_n=top_n,
-    )
+    ranking = _cohere_rerank(query, [c["content"] for c in candidates], top_n)
 
     # --- TEMPORARY DEBUG (remove, or set RERANK_DEBUG=false) ---------------
     if settings.rerank_debug:
         print(f"\n===== RERANK DEBUG | query sent to Cohere: {query!r} | candidates={len(candidates)} =====")
-        for position, result in enumerate(response.results, start=1):
-            candidate = candidates[result.index]
+        for position, (index, score) in enumerate(ranking, start=1):
+            candidate = candidates[index]
             kept = "KEPT   " if position <= RERANK_KEEP else "dropped"
-            print(f"\n#{position} [{kept}] Rank(index in retrieved list): {result.index}")
-            print("Score:", repr(result.relevance_score))
+            print(f"\n#{position} [{kept}] Rank(index in retrieved list): {index}")
+            print("Score:", repr(score))
             print("Source:", candidate["doc"], "|", candidate.get("section"), "| via:", candidate.get("retrieved_via", "vector"))
             print("Document:", candidate["content"][:500])
         print("===== END RERANK DEBUG =====\n", flush=True)
@@ -56,10 +62,10 @@ def rerank_node(state: dict) -> dict:
 
     reranked = []
     scores = []
-    for result in response.results[:RERANK_KEEP]:
-        chunk = candidates[result.index]
-        reranked.append({**chunk, "relevance_score": result.relevance_score})
-        scores.append(round(result.relevance_score, 3))
+    for index, score in ranking[:RERANK_KEEP]:
+        chunk = candidates[index]
+        reranked.append({**chunk, "relevance_score": score})
+        scores.append(round(score, 3))
 
     trace_entry = {
         "stage": "rerank",
